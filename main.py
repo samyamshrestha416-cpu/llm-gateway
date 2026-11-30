@@ -3,6 +3,12 @@ import time
 from app.config import settings
 from app.llm import generate
 from app.schemas import ChatRequest, ChatResponse , Usage
+from fastapi import HTTPException
+from sqlalchemy import text
+from app.db import DbSession 
+
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from app.routers import auth, conversations
 
 from fastapi.exceptions	import	RequestValidationError
 from fastapi.responses	import	JSONResponse
@@ -11,10 +17,16 @@ import	logging
 import	uuid
 from	app.logging_setup	import	setup_logging
 
+from app.deps import CurrentUser
 setup_logging()
 log	=	logging.getLogger("gateway")
 
+HTTP_ERROR_TYPES = {401 : "unauthorized", 404:"not found" , 409:"conflict"}
 app = FastAPI(title="LLM Gateway")
+
+app.include_router(auth.router)
+app.include_router(conversations.router)
+
 
 @app.middleware("http")
 async	def	log_requests(request:	Request,	call_next):
@@ -37,6 +49,14 @@ async	def	log_requests(request:	Request,	call_next):
 async def health():
     return {"status": "ok"}
 
+@app.get("/health/db")
+async def health_db(db:	DbSession):
+    try:
+       await	db.execute(text("SELECT	1"))
+    except	Exception:
+       raise	HTTPException(status_code=503,	detail="Database	unavailable")
+    return	{"database":	"ok"}
+
 #error details
 def error_response(request , status, kind , message , **extra):
     body = {
@@ -58,6 +78,13 @@ async def validation_handler(request :Request , exc :RequestValidationError):
     ]
     return error_response(request,	422,	"validation_error",	"The request is not	valid.",	details=details)
 
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request : Request , exc : StarletteHTTPException):
+    kind = HTTP_ERROR_TYPES.get(exc.status_code, "http_error")
+    response = error_response(request , exc.status_code , kind ,str(exc.detail))
+    response.headers.update(exc.headers or {})
+    return response
+
 @app.exception_handler(errors.APIError)
 async	def	provider_error_handler(request:	Request,	exc:	errors.APIError):
     status	=	429	if	exc.code	==	429	else	502
@@ -71,16 +98,16 @@ async	def	unexpected_handler(request:	Request,	exc:	Exception):
     return	error_response(request,	500,	"internal_error",	"Something	went	wrong	on	our	side.")
 
 @app.post("/chat" , response_model=ChatResponse)
-async def chat(req : ChatRequest ,request:Request):
+async def chat(req : ChatRequest ,request:Request, user:CurrentUser):
     start =time.perf_counter()
     reply , t_in , t_out = await generate(req.messages , req.system , req.temperature)
     ms = int((time.perf_counter() - start) * 1000)
     log.info("chat_completed",	extra={"extra_data":	{
         "request_id":request.state.request_id,
-        "model":	settings.default_model,
+        "model":settings.default_model,
         "input_tokens":	t_in,
-        "output_tokens":	t_out,
-        "latency_ms":	ms,
+        "output_tokens":t_out,
+        "latency_ms":ms,
     }})
     return ChatResponse(
         reply  = reply,
@@ -88,3 +115,5 @@ async def chat(req : ChatRequest ,request:Request):
         usage = Usage(input_tokens = t_in , output_tokens = t_out , total_tokens = t_in + t_out),
         latency_ms =ms,
     )
+
+

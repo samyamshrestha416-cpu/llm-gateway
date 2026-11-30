@@ -1,0 +1,16 @@
+services:
+  db:
+    image: postgres:17
+    container_name: gateway-db
+    environment:
+       POSTGRES_USER: gateway
+       POSTGRES_PASSWORD: ${DB_PASSWORD}
+       POSTGRES_DB : gateway
+    ports:
+      - "5433:5432"
+    volumes:
+      - gateway_pgdata:/var/lib/postgresql/data
+
+volumes:
+  gateway_pgdata:
+
